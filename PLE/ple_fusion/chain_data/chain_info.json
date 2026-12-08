@@ -1,0 +1,25 @@
+{
+ "tokens": [
+  167959,
+  532,
+  201538,
+  532,
+  -1
+ ],
+ "ple_token_ids": [
+  167959,
+  532,
+  201538,
+  532,
+  167959
+ ],
+ "note": "id=-1 為合成全 0 碼，PLE 借用 tokens[0]（tok_scale 最小的 token）的 PLE",
+ "eps": 1e-06,
+ "inv_sqrt2_f32_hex": "0x3f3504f3",
+ "norm_absmax": 20.45801544189453,
+ "ple_absmax": 7.0787434577941895,
+ "y_absmax": 16.02488899230957,
+ "out_saturated": 0,
+ "addtest_count": 2421,
+ "addtest_ties": 409
+}

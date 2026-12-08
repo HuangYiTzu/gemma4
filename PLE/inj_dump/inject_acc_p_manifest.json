@@ -1,0 +1,12 @@
+{
+ "file": "inject_acc_p_int32.bin",
+ "dtype": "int32 little-endian",
+ "shape": [
+  "layer(35)",
+  "token(S)",
+  "dim(1536)"
+ ],
+ "S": 124,
+ "F_RES": 7,
+ "note": "acc_p = projection 的 INT32 累加器;還原 real = acc_p * proj_weight_scale[l,n] * proj_in_scale[l]"
+}

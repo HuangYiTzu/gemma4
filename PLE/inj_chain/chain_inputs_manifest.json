@@ -1,0 +1,10 @@
+{
+ "S": 124,
+ "source": "inject_token_ids_i32.bin",
+ "note": "token 順序與 inj_dump/ 相同",
+ "tok_q_range": [
+  1718673,
+  7353222
+ ],
+ "acc_absmax": 31311
+}

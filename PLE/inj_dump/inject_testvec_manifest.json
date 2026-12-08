@@ -1,0 +1,52 @@
+{
+ "S": 124,
+ "F_RES": 7,
+ "layout": "[layer(35)][token(S)][dim],little-endian,無 header,token 順序與 inject_acc_p_int32.bin 相同",
+ "files": {
+  "inject_h_int32.bin": {
+   "dtype": "<i4",
+   "shape": [
+    35,
+    124,
+    1536
+   ],
+   "note": "residual 寬 tap,F=7、RES_BITS=26 位有號的整數(Q1 的輸入)"
+  },
+  "inject_pli_int16.bin": {
+   "dtype": "<i2",
+   "shape": [
+    35,
+    124,
+    256
+   ],
+   "note": "per_layer_inputs,INT16 @2^-10(MUL 的輸入)"
+  },
+  "inject_q1_int8.bin": {
+   "dtype": "i1",
+   "shape": [
+    35,
+    124,
+    1536
+   ],
+   "note": "Q1 輸出 INT8 @s_in_gate(gate MAC 的輸入)"
+  },
+  "inject_q2_int8.bin": {
+   "dtype": "i1",
+   "shape": [
+    35,
+    124,
+    256
+   ],
+   "note": "Q2 輸出 INT8 @s_out_gate(LUT 索引為 q2+128)"
+  },
+  "inject_q3_int8.bin": {
+   "dtype": "i1",
+   "shape": [
+    35,
+    124,
+    256
+   ],
+   "note": "Q3 輸出 INT8 @s_in_proj(projection MAC 的輸入)"
+  }
+ }
+}

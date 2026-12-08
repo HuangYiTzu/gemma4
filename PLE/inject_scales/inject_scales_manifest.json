@@ -1,0 +1,44 @@
+{
+ "proj_weight_scale": {
+  "file": "inject_proj_weight_scale_f32.bin",
+  "shape": [
+   35,
+   1536
+  ],
+  "min": 4.517593333730474e-05,
+  "max": 0.005143782123923302
+ },
+ "proj_in_scale": {
+  "file": "inject_proj_in_scale_f32.bin",
+  "shape": [
+   35
+  ],
+  "min": 0.026820875704288483,
+  "max": 3.2125983238220215
+ },
+ "proj_out_scale": {
+  "file": "inject_proj_out_scale_f32.bin",
+  "shape": [
+   35
+  ],
+  "min": 0.020895034074783325,
+  "max": 1.0930962562561035
+ },
+ "gate_in_scale": {
+  "file": "inject_gate_in_scale_f32.bin",
+  "shape": [
+   35
+  ],
+  "min": 0.045230474323034286,
+  "max": 3.334678888320923
+ },
+ "post_ple_gamma": {
+  "file": "post_ple_norm_gamma_f32.bin",
+  "shape": [
+   35,
+   1536
+  ],
+  "min": 2.4557113647460938e-05,
+  "max": 19.125
+ }
+}

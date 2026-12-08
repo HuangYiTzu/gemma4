@@ -1,0 +1,10 @@
+{
+ "S": 124,
+ "out_saturated": 0,
+ "vs_float_pli": {
+  "exact": 0.6266390048963134,
+  "le1": 0.9457472278225807,
+  "max_abs_diff_lsb": 49,
+  "mean_abs_diff_lsb": 0.5112669210829494
+ }
+}
