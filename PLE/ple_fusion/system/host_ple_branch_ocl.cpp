@@ -26,6 +26,11 @@
 //   acc2_b 先填垃圾值再跑，確保注入讀到的 h 是 addA 這次寫的；tap_out 要「32-bit 原值」= 測資 acc2（不做符號擴展再比）。
 // 另外檢查：kernel 寫出的 ap_int<24>（ple）/ ap_int<26>（tap_out）在 32-bit 欄位裡「上面的 bit 有沒有符號擴展」。
 //   注入 kernel 把 h 當 int32_t 讀，所以之後 addA → 注入直接串時，tap_out 必須是符號擴展過的 int32。
+// 和 MLP 合併的 xclbin（2026-12-11）：addA 有兩個 CU，接不同記憶體 →
+//   residual_addA_1（has_mlp=0）：tap_out = acc1 → PLRAM[0]；residual_addA_2（has_mlp=1）：tap_out = acc2 → PLRAM[5]
+//   程式先試著開 "residual_addA:{residual_addA_2}"：開得到 = 合併版，has_mlp=0 用 addA_1（寫 acc1_b）、has_mlp=1 用 addA_2（寫 acc2_b）；
+//   開不到 = 舊的 PLE xclbin（只有一個 CU），兩種都用同一個 CU（行為和以前相同，只是 acc1 改寫到另一塊 buffer）。
+//   其他 buffer 放哪個 bank 由 XRT 依 sp= 決定（setArg 時），Host 不用寫死。
 // kernel 參數順序（取自原始碼）：
 //   residual_addA(r_in, attn, mlp, has_mlp, tap_out)
 //   residual_addB(acc2, ple, layer_idx, r_out)
@@ -226,7 +231,19 @@ static int run(int argc, char **argv)
     std::vector<cl::Device> devs{dev};
     cl::Program prog(ctx, devs, bins);
     printf("xclbin 載入完成：%s（%zu bytes）\n", xclbin.c_str(), bin.size());
-    cl::Kernel kA(prog, "residual_addA");
+    // addA：合併版有兩個 CU（has_mlp=0 → addA_1、has_mlp=1 → addA_2），舊版只有一個
+    cl::Kernel kA0, kA1;   // kA0：has_mlp=0；kA1：has_mlp=1
+    bool two_adda = true;
+    try {
+        kA1 = cl::Kernel(prog, "residual_addA:{residual_addA_2}");
+        kA0 = cl::Kernel(prog, "residual_addA:{residual_addA_1}");
+    } catch (const cl::Error &) {
+        two_adda = false;
+        kA0 = cl::Kernel(prog, "residual_addA");
+        kA1 = cl::Kernel(prog, "residual_addA");
+    }
+    printf("addA：%s\n", two_adda ? "兩個 CU（合併版）：has_mlp=0 → residual_addA_1、has_mlp=1 → residual_addA_2"
+                                  : "一個 CU（舊的 PLE xclbin），has_mlp=0 / 1 都用它");
     cl::Kernel kB(prog, "residual_addB");
     cl::Kernel k8(prog, "post_per_layer_input_norm_hls");
     cl::Kernel ki(prog, "ple_inject_hls");
@@ -235,7 +252,8 @@ static int run(int argc, char **argv)
     int16_t  *h_rin  = (int16_t *)aligned_buf((size_t)D * 2);
     int32_t  *h_attn = (int32_t *)aligned_buf((size_t)D * 4);
     int32_t  *h_mlp  = (int32_t *)aligned_buf((size_t)D * 4);
-    uint32_t *h_acc2 = (uint32_t *)aligned_buf((size_t)D * 4);   // addA.tap_out = 注入.h = addB.acc2
+    uint32_t *h_acc1 = (uint32_t *)aligned_buf((size_t)D * 4);   // addA(has_mlp=0).tap_out = acc1
+    uint32_t *h_acc2 = (uint32_t *)aligned_buf((size_t)D * 4);   // addA(has_mlp=1).tap_out = 注入.h = addB.acc2
     int32_t  *h_accp = (int32_t *)aligned_buf((size_t)D * 4);    // 注入.acc_p = #8 輸入
     uint32_t *h_ple  = (uint32_t *)aligned_buf((size_t)D * 4);   // #8.y_out = addB.ple
     int16_t  *h_rout = (int16_t *)aligned_buf((size_t)D * 2);
@@ -244,14 +262,17 @@ static int run(int argc, char **argv)
     cl::Buffer rin_b (ctx, RW, (size_t)D * 2, h_rin);
     cl::Buffer attn_b(ctx, RW, (size_t)D * 4, h_attn);
     cl::Buffer mlp_b (ctx, RW, (size_t)D * 4, h_mlp);
+    cl::Buffer acc1_b(ctx, RW, (size_t)D * 4, h_acc1);
     cl::Buffer acc2_b(ctx, RW, (size_t)D * 4, h_acc2);
     cl::Buffer accp_b(ctx, RW, (size_t)D * 4, h_accp);
     cl::Buffer ple_b (ctx, RW, (size_t)D * 4, h_ple);
     cl::Buffer rout_b(ctx, RW, (size_t)D * 2, h_rout);
     cl::Buffer out_b (ctx, RW, (size_t)N * 2, h_out);
 
-    // 先 setArg（XRT 依 sp= 決定 bank），再搬資料。同一塊 buffer 接多個 kernel：全部 DDR[1]
-    kA.setArg(0, rin_b); kA.setArg(1, attn_b); kA.setArg(2, mlp_b); kA.setArg(3, (cl_int)0); kA.setArg(4, acc2_b);
+    // 先 setArg（XRT 依 sp= 決定 bank），再搬資料。同一塊 buffer 接多個 kernel 時，兩邊的 port 要接同一個 bank
+    // （合併版：r_in / attn → PLRAM[3]、mlp → PLRAM[1]，兩個 addA CU 相同；acc1 → PLRAM[0]；acc2 → PLRAM[5]）
+    kA0.setArg(0, rin_b); kA0.setArg(1, attn_b); kA0.setArg(2, mlp_b); kA0.setArg(3, (cl_int)0); kA0.setArg(4, acc1_b);
+    kA1.setArg(0, rin_b); kA1.setArg(1, attn_b); kA1.setArg(2, mlp_b); kA1.setArg(3, (cl_int)1); kA1.setArg(4, acc2_b);
     k8.setArg(0, accp_b); k8.setArg(1, (cl_int)0); k8.setArg(2, ple_b);
     kB.setArg(0, acc2_b); kB.setArg(1, ple_b); kB.setArg(2, (cl_int)0); kB.setArg(3, rout_b);
     std::vector<cl::Buffer> iw_b;
@@ -319,27 +340,25 @@ static int run(int argc, char **argv)
             memcpy(h_attn, c.a.data(), (size_t)D * 4);
             memcpy(h_mlp, c.m.data(), (size_t)D * 4);
             q.enqueueMigrateMemObjects({rin_b, attn_b, mlp_b}, 0);
-            // 第一次：has_mlp=0 → acc1
-            kA.setArg(3, (cl_int)0);
+            // 第一次：has_mlp=0 → acc1（合併版用 addA_1，寫 acc1_b）
             cl::Event eA0;
-            q.enqueueTask(kA, nullptr, &eA0);
-            q.enqueueMigrateMemObjects({acc2_b}, CL_MIGRATE_MEM_OBJECT_HOST);
+            q.enqueueTask(kA0, nullptr, &eA0);
+            q.enqueueMigrateMemObjects({acc1_b}, CL_MIGRATE_MEM_OBJECT_HOST);
             q.finish();
             evA.push_back(kernel_us(eA0));
             int n0 = 0;
             std::vector<int32_t> acc1(D);
             for (int i = 0; i < D; i++) {
-                acc1[i] = sext(h_acc2[i], 26);
-                if ((int32_t)h_acc2[i] != acc1[i]) noext_tap++;
+                acc1[i] = sext(h_acc1[i], 26);
+                if ((int32_t)h_acc1[i] != acc1[i]) noext_tap++;
                 if (acc1[i] != c.e1[i]) { n0++; show("  [B 不一致] case %d i=%d：acc1 硬體 %d 答案 %d\n", ci, i, acc1[i], c.e1[i]); }
             }
-            // 第二次：has_mlp=1 → acc2；接著 addB
+            // 第二次：has_mlp=1 → acc2（合併版用 addA_2，寫 acc2_b）；接著 addB
             for (int i = 0; i < D; i++) h_ple[i] = (uint32_t)(c.has_ple ? c.p[i] : 0);
             q.enqueueMigrateMemObjects({ple_b}, 0);
-            kA.setArg(3, (cl_int)1);
             kB.setArg(2, (cl_int)c.layer);
             cl::Event eA1, eB;
-            q.enqueueTask(kA, nullptr, &eA1);
+            q.enqueueTask(kA1, nullptr, &eA1);
             q.enqueueTask(kB, nullptr, &eB);
             q.enqueueMigrateMemObjects({acc2_b, rout_b}, CL_MIGRATE_MEM_OBJECT_HOST);
             q.finish();
@@ -393,7 +412,6 @@ static int run(int argc, char **argv)
                 }
                 if (!fit) { skip_chain++; continue; }
                 q.enqueueMigrateMemObjects({rin_b, attn_b, mlp_b, acc2_b}, 0);
-                kA.setArg(3, (cl_int)1);
             } else {
                 memcpy(h_acc2, c.acc2.data(), (size_t)D * 4);
                 q.enqueueMigrateMemObjects({acc2_b}, 0);
@@ -402,7 +420,7 @@ static int run(int argc, char **argv)
             k8.setArg(1, (cl_int)c.layer);
             kB.setArg(2, (cl_int)c.layer);
             cl::Event eA, eI, e8, eB;
-            if (chain) q.enqueueTask(kA, nullptr, &eA);
+            if (chain) q.enqueueTask(kA1, nullptr, &eA);
             q.enqueueTask(ki, nullptr, &eI);
             q.enqueueTask(k8, nullptr, &e8);
             q.enqueueTask(kB, nullptr, &eB);
@@ -491,12 +509,11 @@ static int run(int argc, char **argv)
             printf("  %s 每層 ≈ %.1f µs，35 層 ≈ %.1f µs / token（只算 kernel）\n", chain_name, one, one * 35);
             const int REP = 20;
             std::vector<double> b2b;
-            if (chain) kA.setArg(3, (cl_int)1);
             for (int r = 0; r < REP; r++) {
                 auto t0 = clk::now();
                 for (int l = 0; l < L; l++) {
                     ki.setArg(8, (cl_int)l); k8.setArg(1, (cl_int)l); kB.setArg(2, (cl_int)l);
-                    if (chain) q.enqueueTask(kA);
+                    if (chain) q.enqueueTask(kA1);
                     q.enqueueTask(ki); q.enqueueTask(k8); q.enqueueTask(kB);
                 }
                 q.finish();

@@ -3,6 +3,7 @@
 # 用法（在 PLE/ 底下）：bash join_large_files.sh
 #   還原 ple_lut/lut_bin/ple_quantized.bin（1,174,405,120 B，PLE LUT）
 #        embedding_bin/embed_quantized.bin（100,663,296 B，embedding 的 INT2 碼）
+#        ple_fusion/system/merged_v8/merged_pub.xclbin（85,844,377 B，MLP + PLE 合併版 xclbin，v8）
 # 已經存在的檔案不會覆蓋（只核對 SHA256）。
 set -e
 cd "$(dirname "$0")"

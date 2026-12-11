@@ -6,7 +6,7 @@ Gemma-4-E2B-IT FPGA 加速器（Alveo U280）中，PLE 相關的硬體、Host �
 - 工具：Vitis / Vitis HLS **2023.2**（hw build、上板）；本機 csim / cosim 用過 2022.1
 - 平台：`xilinx_u280_gen3x16_xdma_1_202211_1`（上板裝置名稱 `xilinx_u280_gen3x16_xdma_base_1`）
 - 時脈：200 MHz
-- 狀態（2026-12-08）：PLE 融合模組 + 注入（+ 第二包）的 xclbin **上板全部 PASS**。和 MLP 合併成一個 xclbin 還在進行，完成後再另外上傳
+- 狀態（2026-12-12）：PLE 融合模組 + 注入（+ 第二包）的 xclbin **上板全部 PASS**；**和 MLP（含 pre/post_ffn）合併成一個 xclbin（v8）也已完成，上板兩邊都 PASS**（第 7 節）
 
 ---
 
@@ -44,7 +44,8 @@ kernel 之間全部用記憶體 buffer 傳（m_axi，位址由 Host 啟動時給
 | `ple_fusion/g1_cosim/run_hls.tcl` | G1 單獨 csim/csynth/cosim 的腳本（引用 `ple_fusion/rmsnorm/G1_package` 的原始檔） |
 | `ple_fusion/chain/` | 三段串接 C-sim（`run_chain.sh`）、測資產生、注入結果比對（`check_inj_chain.py`） |
 | `ple_fusion/layer15/` | 第 15 層單層串接 golden：pli 與注入 acc_p（4 個 token，見第 5.4 節） |
-| `ple_fusion/system/` | **v++ build 腳本與 Host**（第 4 節） |
+| `ple_fusion/system/` | **v++ build 腳本與 Host**（第 4 節）；`build_merged.sh` 與檢查用 tcl 是 MLP 合併版用的（第 7 節） |
+| `ple_fusion/system/merged_v8/` | 合併版 v8 的 xclbin（`merged_pub.xclbin`，由 `join_large_files.sh` 合併出來）與當時產生的 link 設定檔（參考用） |
 | `ple_fusion/bdry/` | 5 個邊界 token 的測資（碼、tok_q、前段 acc golden …） |
 | `ple_fusion/chain_data/` | 串接 C-sim 的測資與 C-sim 輸出（sw_emu 會和它逐值比） |
 | `ple_fusion/plmp_bin_output/` | 前段 INT8 權重：`plmp_weight_int8_logical.bin`（[8960][1536]）+ NPC=32 的 PC 檔、w_scale、G1 的 γ |
@@ -64,7 +65,8 @@ kernel 之間全部用記憶體 buffer 傳（m_axi，位址由 Host 啟動時給
 
 ```bash
 cd PLE
-bash join_large_files.sh       # 合併 ple_lut/lut_bin/ple_quantized.bin（1.17 GB）與 embedding_bin/embed_quantized.bin（100 MB），會核對 SHA256
+bash join_large_files.sh       # 合併 ple_lut/lut_bin/ple_quantized.bin（1.17 GB）、embedding_bin/embed_quantized.bin（100 MB）、
+                               # ple_fusion/system/merged_v8/merged_pub.xclbin（86 MB，合併版），會核對 SHA256
 sha256sum -c SHA256SUMS | grep -v ': OK$'   # 沒有輸出 = 全部正確
 ```
 
@@ -194,3 +196,86 @@ python -X utf8 ple_fusion/layer15/gen_layer15_accp.py --handoff <同學交接資
 | `handoff_tingci/stage1_inject/` | 注入：`ple_inject_hls`（說明：`README.md`、`ple_inject_interface.md`） | RMSNorm 同學 |
 | `handoff_tingci/stage2_ple_branch_v2/` | addA、#8、addB（v2；`rmsnorm_kernel.h` md5 a86ef5ca，**不要和 MLP 資料夾裡 sx32 版的同名檔互相覆蓋**） | RMSNorm 同學 |
 
+## 7. 和 MLP 合併成一個 xclbin（v8，2026-12-12）
+
+MLP 同學的 MLP（含 pre_ffn / post_ffn RMSNorm，sx32 版）+ PLE 三段 + 注入 + 第二包（addA ×2、#8、addB），一個 xclbin、19 個 CU。
+
+### 7.1 直接用（不用 build）
+
+```bash
+cd PLE && bash join_large_files.sh      # 得到 ple_fusion/system/merged_v8/merged_pub.xclbin（sha256 6f840a9d…）
+```
+
+- `merged_pub.xclbin` = v8 的 merged.xclbin 拿掉 `BUILD_METADATA` section（裡面有 build 機器的絕對路徑；XRT 執行不需要它）。UUID 不變（`0358a95b-5385-14a0-8f3e-2762184b3956`），上板結果和原檔逐 byte 相同。`xclbinutil --info` 的 `Kernels:` 會顯示 `<unknown>`，不影響執行。
+- PLE 這邊的 host（第 4.2 節，`build_xclbin.sh` 編出來的 `host_ple_inject`、`host_ple_branch`）直接把 xclbin 參數換成它就能跑。`host_ple_branch_ocl.cpp` 已更新：xclbin 裡有 `residual_addA_1`、`residual_addA_2` 兩個 CU 時，has_mlp=0 用 addA_1、has_mlp=1 用 addA_2；舊的 PLE xclbin（只有一個 addA）照舊能跑。
+- MLP 用 MLP 同學的 host（`MLP_RMS_Norm/gemma4_mlp_rmsnorm_u280_sx32_20261206_code.zip` 裡的 `host.cpp`），測資是 `MLP_RMS_Norm/mlp_bin_output.zip` 和 `RMSNorm/mlp_norm_package/mlp_norm_20261111.zip`（解開後 `sha256sum -c` 核對）：
+
+```bash
+./mlp_host Xilinx xilinx_u280_gen3x16_xdma_base_1 merged_pub.xclbin 11 mlp_bin_output/layer_15 -1 mlp_norm_20261111/pre_ffn/tb_data/pfn_vectors.bin
+```
+
+### 7.2 自己 build
+
+```bash
+# 1. 先照第 4.2 節 build PLE 的 PLR 版（要用到它的 .xo）：build_hw_npc2_ddr_inj_br_plr_v2/
+# 2. 解開 MLP 同學的 sx32 版程式（不要和 handoff_tingci/stage2_ple_branch_v2 放在同一個資料夾）
+unzip MLP_RMS_Norm/gemma4_mlp_rmsnorm_u280_sx32_20261206_code.zip -d <某個資料夾>
+# 3. 先只產生設定檔檢查（幾秒鐘），再正式 build（v++ link 約 5 小時，請放背景跑）
+cd PLE/ple_fusion/system
+TAG=v8 MLP_DIR=<某個資料夾>/gemma4_mlp_rmsnorm_u280_sx32_20261206_code bash build_merged.sh cfg
+TAG=v8 MLP_DIR=<同上> setsid nohup bash build_merged.sh all > build_v8.log 2>&1 < /dev/null &
+# → build_hw_merged_mlp_v8/merged.xclbin（已經存在就拒絕執行，不覆蓋）
+```
+
+- `build_merged.sh` 的預設值就是 v8 的設定；開頭註解有每個選項與歷次失敗的原因。它不會改 MLP 資料夾和同學的原始檔：MLP 的 cfg 會複製到 `<OUT>/cfg/` 再改路徑。
+- `merged_v8/` 裡的 cfg / tcl 是 v8 當時產生的檔案，給你對照用；build 機器的絕對路徑已改成 `<OUT>`（輸出資料夾）、`<MLP_DIR>`。
+
+### 7.3 配置
+
+| CU | SLR | 記憶體 |
+|---|---|---|
+| MLP 11 個 CU（ctrl、mover ×4、engine ×3、collect、pre/post_ffn） | 照 MLP 的 `mlp_link.cfg`（大多在 SLR0；engine_2、pre/post_ffn 在 SLR1；engine_3 在 SLR2） | HBM[0..31]、PLRAM[0]/[1] |
+| `ple_proj_top_1`（PLE 前段） | SLR1 | 權重 w0/w1 → DDR[1]；codes_in / acc_out → PLRAM[4] |
+| `ple_inject_hls_1`（注入） | **SLR2** | 權重 → DDR[1]；pli / h / acc_p → PLRAM[5] |
+| G1、後段、addA ×2、#8、addB | SLR2 | PLE 內部 PLRAM[4]；kernel 之間 PLRAM[5]；只和 Host 交換的 PLRAM[3] |
+| addA_1（has_mlp=0）/ addA_2（has_mlp=1） | SLR2 | tap_out → PLRAM[0]（= pre_ffn 的 acc1）/ PLRAM[5]；mlp → PLRAM[1]（post_ffn 的 delta24） |
+
+- DDR[1] 只留 4 個 master（前段 w0/w1、注入權重），v4 以前是 12 個。
+- 在 place 之前，從 MLP 的 `pb_mlp_engine_2` 挖掉 X4Y5、X4Y6（DDR[1] 控制器旁邊）：見 `merged_v8/merged_pre_place.tcl`。
+- 時脈：kernel 200 MHz（沒有降頻）。
+- **DDR[1] 控制器時鐘（mmcm_clkout0，300 MHz）setup 餘裕只有 +0.004 ns**：在 DDR[1] 附近再加 kernel 或 master 都很可能時序失敗。
+
+各 SLR 用量（整顆，含平台 shell，`report_utilization -slr`）：
+
+| | SLR0 | SLR1 | SLR2 |
+|---|---|---|---|
+| CLB | 84.5% | 76.0% | 79.6% |
+| LUT | 48.9% | 46.9% | 45.4% |
+| BRAM tile | 421（62.7%） | 459（68.3%） | 572（85.1%） |
+| DSP | 53.7% | 51.9% | 61.8% |
+
+SLL：SLR0↔SLR1 16,501 / 23,040（71.6%）、SLR1↔SLR2 14,874 / 23,040（64.6%）。
+
+### 7.4 上板結果（全部 PASS）
+
+| 測試 | 結果 |
+|---|---|
+| PLE → 注入串接（124 token × 35 層） | 前段 acc 逐值相同、out_b ≤ 1 LSB；輸出檔和 PLR 版（第 5.2 節）**逐 byte 相同** |
+| 第二包 vec / inj / chain | 140/140、455/455；140/140；140/140 |
+| MLP（MLP 同學的 host，layer 15） | `Test Successful (99/99 cases)` |
+
+時間（中位數）：PLE 前段 / G1 / 後段 810.3 / 168.5 / 72.2 µs；注入 102.1 µs/層（PLR 版 83.7 µs，慢約 22%，推測是注入在 SLR2、跨 SLR 讀 DDR[1] 的權重）；注入 35 層背靠背 3.52 ms/token；MLP 99 個 case 的 kernel 時間 58.8 ms。
+
+### 7.5 已知訊息與檢查用腳本
+
+- v++ link 最後會出現 `[VPL-IMPL-100] SLR0 was specified for compute unit mlp_mover_3, but it appears to span more than one SLR`。這只是 v++ 的 SLR 歸屬檢查：mlp_mover_3 有 33,102 個 cell 在 SLR0，只有 2 個在 SLR1（X3Y4 的 register slice，slack +1.0 ns）。MLP 同學單獨 build 時也有同樣訊息，上板結果正確。
+- 失敗過的做法（寫在 `build_merged.sh` 開頭註解）：
+  - post-route phys_opt 對 DDR[1] 時序沒有改善；
+  - X4 欄不能整欄挖掉（SLR1 Y5～Y7 的 BUFGCE 只在 X4 欄，會 DRC HDPR-18）。
+- 檢查用 tcl（Vivado batch，只讀 dcp，不寫 dcp）：
+
+| 腳本 | 用途 |
+|---|---|
+| `check_cu_slr.tcl <dcp> <cu> <slr> <out>` | 某個 CU 的 cell 在各 SLR 的數量，列出跑到別的 SLR 的 cell 與 slack |
+| `util_dynamic.tcl` | 每個 dynamic region pblock 的 `report_utilization` |
+| `diag_ddr1_region.tcl <dcp> <out>` | DDR[1] 時序失敗路徑所在的 clock region、各區 cell 屬於哪個 CU、`report_utilization -slr` |
